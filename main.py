@@ -4,6 +4,7 @@ import time
 import asyncio
 import threading
 import subprocess
+import pytz
 import requests
 import yfinance as yf
 import telebot
@@ -12,12 +13,15 @@ import imageio_ffmpeg
 from flask import Flask, request
 from google import genai
 from google.genai import types
+from apscheduler.schedulers.background import BackgroundScheduler
 
 TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN")
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 GROQ_API_KEY = os.getenv("GROQ_API_KEY")
 RENDER_URL = os.getenv("RENDER_EXTERNAL_URL", "https://nazeer-ai-bot.onrender.com")
+DEFAULT_CHAT_ID = os.getenv("MY_CHAT_ID")
 
+IST = pytz.timezone("Asia/Kolkata")
 bot = telebot.TeleBot(TELEGRAM_TOKEN, threaded=False)
 client = genai.Client(api_key=GEMINI_API_KEY)
 app = Flask(__name__)
@@ -45,7 +49,7 @@ def ask_ai(prompt: str, use_search: bool = False) -> str:
     cfg = types.GenerateContentConfig(tools=[{"google_search": {}}]) if use_search else None
     try:
         res = client.models.generate_content(
-            model="gemini-3.8-flash",
+            model="gemini-2.5-flash",
             contents=prompt,
             config=cfg,
         )
@@ -109,6 +113,153 @@ def get_live_gold_report() -> str:
 def handle_gold_cmd(message):
     bot.reply_to(message, get_live_gold_report(), parse_mode="Markdown")
 
+
+# ==========================================
+# NEW FEATURE 1: డైలీ ఆటో మార్కెట్ & బంగారం అలర్ట్ (/daily_on)
+# ==========================================
+def get_daily_market_report() -> str:
+    try:
+        nifty = yf.Ticker("^NSEI").history(period="2d")
+        nifty_close = float(nifty["Close"].iloc[-1])
+        nifty_prev = float(nifty["Close"].iloc[-2])
+        nifty_chg = ((nifty_close - nifty_prev) / nifty_prev) * 100
+        nifty_line = f"📈 *Nifty 50:* {nifty_close:,.2f} ({nifty_chg:+.2f}%)\n\n"
+    except Exception:
+        nifty_line = "📈 *Nifty 50:* డేటా లోడ్ కాలేదు\n\n"
+
+    gold_info = get_live_gold_report()
+    return f"🌅 *మన కోదాడ గుడ్ మార్నింగ్ అప్‌డేట్*\n\n{nifty_line}{gold_info}"
+
+scheduler = BackgroundScheduler(timezone=IST)
+
+def send_daily_alert_job(chat_id: int):
+    try:
+        report = get_daily_market_report()
+        bot.send_message(chat_id, report, parse_mode="Markdown")
+    except Exception as e:
+        print(f"Daily alert error: {e}")
+
+@bot.message_handler(commands=["daily_on"])
+def handle_daily_on(message):
+    chat_id = message.chat.id
+    job_id = f"daily_{chat_id}"
+    if scheduler.get_job(job_id):
+        scheduler.remove_job(job_id)
+
+    scheduler.add_job(
+        send_daily_alert_job,
+        "cron",
+        hour=9,
+        minute=15,
+        args=[chat_id],
+        id=job_id
+    )
+    bot.reply_to(
+        message,
+        f"✅ డైలీ మార్కెట్ & కోదాడ బంగారం ధరల అలర్ట్ ఆన్ (ON) అయింది PAPPA!\n"
+        f"ప్రతిరోజూ ఉదయం 9:15 గంటలకు ఈ చాట్ (ID: `{chat_id}`) కు ఆటోమేటిక్‌గా మెసేజ్ వస్తుంది.",
+        parse_mode="Markdown"
+    )
+
+@bot.message_handler(commands=["daily_off"])
+def handle_daily_off(message):
+    job_id = f"daily_{message.chat.id}"
+    if scheduler.get_job(job_id):
+        scheduler.remove_job(job_id)
+        bot.reply_to(message, "🛑 డైలీ అలర్ట్ ఆఫ్ (OFF) చేయబడింది.")
+    else:
+        bot.reply_to(message, "ℹ️ ప్రస్తుతం ఏ డైలీ అలర్ట్‌లు ఆన్‌లో లేవు.")
+
+if DEFAULT_CHAT_ID:
+    scheduler.add_job(
+        send_daily_alert_job,
+        "cron",
+        hour=9,
+        minute=15,
+        args=[int(DEFAULT_CHAT_ID)],
+        id=f"daily_{DEFAULT_CHAT_ID}"
+    )
+scheduler.start()
+
+
+# ==========================================
+# NEW FEATURE 2: ఫండమెంటల్ స్టాక్ స్క్రీనర్ (/fundamental)
+# ==========================================
+@bot.message_handler(commands=["fundamental"])
+def handle_fundamental(message):
+    parts = message.text.split()
+    if len(parts) < 2:
+        bot.reply_to(message, "దయచేసి స్టాక్ పేరు ఇవ్వండి. ఉదాహరణకు: `/fundamental TATAMOTORS`", parse_mode="Markdown")
+        return
+
+    raw_symbol = parts[1].upper()
+    symbol = raw_symbol if raw_symbol.endswith((".NS", ".BO")) else f"{raw_symbol}.NS"
+    bot.reply_to(message, f"🔍 *{symbol}* ఫండమెంటల్ వివరాలు పరిశీలిస్తున్నాను...", parse_mode="Markdown")
+
+    try:
+        stock = yf.Ticker(symbol)
+        info = stock.info
+
+        name = info.get("longName", symbol)
+        price = info.get("currentPrice", "N/A")
+        pe = info.get("trailingPE", "N/A")
+        roe = info.get("returnOnEquity", 0)
+        roe_pct = f"{roe * 100:.2f}%" if roe else "N/A"
+        debt_eq = info.get("debtToEquity", "N/A")
+        high_52 = info.get("fiftyTwoWeekHigh", "N/A")
+        low_52 = info.get("fiftyTwoWeekLow", "N/A")
+
+        ai_prompt = (
+            f"Analyze these stock fundamentals for a safe long-term Indian Zerodha investor in simple Telugu script (3 short bullet points, no complex jargon): "
+            f"Company: {name}, Price: {price}, P/E: {pe}, ROE: {roe_pct}, Debt-to-Equity: {debt_eq}, 52W High: {high_52}, 52W Low: {low_52}."
+        )
+        ai_analysis = ask_ai(ai_prompt)
+
+        report = (
+            f"📊 *{name} ({symbol})*\n"
+            f"💰 *ధర:* ₹{price} | *52W:* ₹{low_52} - ₹{high_52}\n"
+            f"📈 *P/E:* {pe} | *ROE:* {roe_pct} | *Debt/Eq:* {debt_eq}\n\n"
+            f"🤖 *AI విశ్లేషణ:*\n{ai_analysis}"
+        )
+        bot.send_message(message.chat.id, report, parse_mode="Markdown")
+    except Exception as e:
+        bot.send_message(message.chat.id, f"❌ {symbol} వివరాలు పొందడంలో లోపం: {e}")
+
+
+# ==========================================
+# NEW FEATURE 3: ASN TOONS & సైనేజ్ AI ప్రాంప్ట్ (/prompt)
+# ==========================================
+@bot.message_handler(commands=["prompt"])
+def handle_prompt(message):
+    user_idea = message.text.replace("/prompt", "", 1).strip()
+    if not user_idea:
+        bot.reply_to(
+            message,
+            "మీరు ఏ బొమ్మ లేదా వీడియో చేయాలనుకుంటున్నారో తెలుగులో రాయండి.\n"
+            "ఉదాహరణకు: `/prompt కొంటె కామయ్య పల్లెటూరి రోడ్డు మీద సైకిల్ తొక్కుతూ నవ్వడం`",
+            parse_mode="Markdown"
+        )
+        return
+
+    bot.reply_to(message, "🎨 హై-క్వాలిటీ AI ప్రాంప్ట్ సిద్ధం చేస్తున్నాను...")
+
+    try:
+        sys_instruction = (
+            "You are an expert prompt engineer for 2D/3D Indian cartoon animation (ASN TOONS style, vibrant colors, expressive characters, 16:9 aspect ratio) "
+            "and graphic design/engraving. Write headings in Telugu script, and provide TWO ready-to-copy English prompts:\n"
+            "1. **ASN TOONS యానిమేషన్ ప్రాంప్ట్ (Google Flow / Leonardo AI కోసం)**\n"
+            "2. **వెక్టర్ / హై-కాంట్రాస్ట్ సిల్హౌట్ ప్రాంప్ట్ (సైనేజ్ / లేజర్ ఎన్‌గ్రేవింగ్ కోసం)**\n"
+            f"Keep the English prompts vivid, detailed, and directly copy-pasteable.\n\nUser Idea: {user_idea}"
+        )
+        reply_text = ask_ai(sys_instruction)
+        bot.send_message(message.chat.id, reply_text, parse_mode="Markdown")
+    except Exception as e:
+        bot.send_message(message.chat.id, f"❌ ప్రాంప్ట్ తయారీలో లోపం: {e}")
+
+
+# ==========================================
+# EXISTING STUDIO & WATCHLIST FEATURES
+# ==========================================
 async def _voice_async(text: str, out: str, voice: str = "te-IN-MohanNeural"):
     comm = edge_tts.Communicate(text, voice, rate="+6%")
     await comm.save(out)
@@ -131,7 +282,6 @@ def handle_clear_clips(message):
     cleanup_session(message.chat.id)
     bot.reply_to(message, "🧹 పాత వీడియో క్లిప్‌లు క్లియర్ చేయబడ్డాయి. ఇప్పుడు కొత్తగా `/flow` ప్రారంభించండి!", parse_mode="Markdown")
 
-# Step 1: Generate 4 Google Flow Pro Prompts + Save Telugu Voiceover for auto-merging
 @bot.message_handler(commands=["flow"])
 def handle_google_flow(message):
     chat_id = message.chat.id
@@ -191,7 +341,6 @@ def merge_flow_clips_task(chat_id: int, topic: str, clip_paths: list, audio_path
     try:
         ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
 
-        # Normalize all 4 clips to crisp 720x1280 30fps H.264 so concat never fails
         for idx, cp in enumerate(clip_paths):
             norm_p = f"norm_{chat_id}_{idx}.mp4"
             temp_norm.append(norm_p)
@@ -207,7 +356,6 @@ def merge_flow_clips_task(chat_id: int, topic: str, clip_paths: list, audio_path
             for np in temp_norm:
                 lf.write(f"file '{np}'\n")
 
-        # Merge all 4 video clips + overlay the saved Telugu voiceover MP3
         merge_cmd = [
             ffmpeg_exe, "-y", "-f", "concat", "-safe", "0", "-i", list_file,
             "-i", audio_path,
@@ -233,12 +381,10 @@ def merge_flow_clips_task(chat_id: int, topic: str, clip_paths: list, audio_path
             if f and os.path.exists(f):
                 os.remove(f)
 
-# Step 2: Receive 4 Video Clips from User & Auto-Merge on 4th Clip
 @bot.message_handler(content_types=["video", "document"])
 def handle_uploaded_clip(message):
     chat_id = message.chat.id
 
-    # Check if document is a video file
     if message.content_type == "document":
         mime = getattr(message.document, "mime_type", "") or ""
         if not mime.startswith("video/"):
