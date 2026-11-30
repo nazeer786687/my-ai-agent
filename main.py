@@ -115,7 +115,7 @@ def handle_gold_cmd(message):
 
 
 # ==========================================
-# NEW FEATURE 1: డైలీ ఆటో మార్కెట్ & బంగారం అలర్ట్ (/daily_on)
+# FEATURE 1: డైలీ ఆటో మార్కెట్ & బంగారం అలర్ట్ (/daily_on)
 # ==========================================
 def get_daily_market_report() -> str:
     try:
@@ -183,7 +183,7 @@ scheduler.start()
 
 
 # ==========================================
-# NEW FEATURE 2: ఫండమెంటల్ స్టాక్ స్క్రీనర్ (/fundamental)
+# FEATURE 2: ఫండమెంటల్ స్టాక్ స్క్రీనర్ (/fundamental)
 # ==========================================
 @bot.message_handler(commands=["fundamental"])
 def handle_fundamental(message):
@@ -227,7 +227,7 @@ def handle_fundamental(message):
 
 
 # ==========================================
-# NEW FEATURE 3: ASN TOONS & సైనేజ్ AI ప్రాంప్ట్ (/prompt)
+# FEATURE 3: ASN TOONS & సైనేజ్ AI ప్రాంప్ట్ (/prompt)
 # ==========================================
 @bot.message_handler(commands=["prompt"])
 def handle_prompt(message):
@@ -258,14 +258,27 @@ def handle_prompt(message):
 
 
 # ==========================================
-# EXISTING STUDIO & WATCHLIST FEATURES
+# UPGRADED FEATURE 4: GOOGLE FLOW PRO 1080p HD STUDIO
+# (/flow = 9:16 Shorts | /flow_wide = 16:9 YouTube)
 # ==========================================
 async def _voice_async(text: str, out: str, voice: str = "te-IN-MohanNeural"):
-    comm = edge_tts.Communicate(text, voice, rate="+6%")
+    comm = edge_tts.Communicate(text, voice, rate="+5%", pitch="+2Hz")
     await comm.save(out)
 
 def make_telugu_voice(text: str, out: str):
     asyncio.run(_voice_async(text, out))
+
+def get_media_duration(ffmpeg_exe: str, file_path: str) -> float:
+    try:
+        res = subprocess.run([ffmpeg_exe, "-i", file_path], stderr=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        for line in res.stderr.splitlines():
+            if "Duration:" in line:
+                t_str = line.split("Duration:")[1].split(",")[0].strip()
+                h, m, s = t_str.split(":")
+                return float(h) * 3600 + float(m) * 60 + float(s)
+    except Exception:
+        pass
+    return 0.0
 
 def cleanup_session(chat_id: int):
     sess = USER_SESSIONS.pop(chat_id, None)
@@ -280,29 +293,31 @@ def cleanup_session(chat_id: int):
 @bot.message_handler(commands=["clearclips"])
 def handle_clear_clips(message):
     cleanup_session(message.chat.id)
-    bot.reply_to(message, "🧹 పాత వీడియో క్లిప్‌లు క్లియర్ చేయబడ్డాయి. ఇప్పుడు కొత్తగా `/flow` ప్రారంభించండి!", parse_mode="Markdown")
+    bot.reply_to(message, "🧹 పాత వీడియో క్లిప్‌లు క్లియర్ చేయబడ్డాయి. ఇప్పుడు కొత్తగా `/flow` లేదా `/flow_wide` ప్రారంభించండి!", parse_mode="Markdown")
 
-@bot.message_handler(commands=["flow"])
-def handle_google_flow(message):
+def start_flow_generation(message, aspect_mode: str):
     chat_id = message.chat.id
-    topic = message.text.replace("/flow", "").strip()
+    cmd_name = "/flow_wide" if aspect_mode == "16:9" else "/flow"
+    topic = message.text.replace(cmd_name, "", 1).strip()
     if not topic:
         topic = "కొంటె కామయ్య పిసినారితనం కథ"
 
     cleanup_session(chat_id)
+    format_label = "16:9 YouTube Full HD" if aspect_mode == "16:9" else "9:16 Shorts Full HD"
     bot.reply_to(
         message,
-        f"🎬 *Google Flow Pro* కోసం *'{topic}'* స్క్రిప్ట్, 4 వీడియో ప్రాంప్ట్‌లు & నేచురల్ తెలుగు వాయిస్ సిద్ధం చేస్తున్నాను...",
+        f"🎬 *Google Flow Pro ({format_label})* కోసం *'{topic}'* హై-క్వాలిటీ స్క్రిప్ట్, 4 సినిమాటిక్ ప్రాంప్ట్‌లు & తెలుగు వాయిస్ సిద్ధం చేస్తున్నాను...",
         parse_mode="Markdown"
     )
 
     try:
         prompt = (
-            f"Create a 4-scene Telugu comedy moral story for YouTube Shorts on: '{topic}'. "
-            "Return ONLY a valid JSON object (no markdown) with keys: "
-            "'character_sheet' (exact consistent visual description of main character in English: clothes, age, hair, face), "
-            "'scenes' (array of 4 objects, each having 'telugu_voice' - 2 natural expressive spoken Telugu sentences, "
-            "and 'flow_prompt' - detailed 3D Pixar-style animated video prompt for Google Veo/Flow including camera movement, character action, Indian village lighting, 9:16 vertical)."
+            f"Create a 4-scene Telugu comedy moral story for ASN TOONS on: '{topic}'. "
+            "Return ONLY a valid JSON object (no markdown fences) with keys: "
+            "'character_sheet' (highly detailed consistent visual description in English: character age, facial features, traditional South Indian village outfit colors, hairstyle, Pixar 3D stylized look), "
+            "'scenes' (array of 4 objects, each having: "
+            "'telugu_voice' - 2 crisp, natural, expressive spoken Telugu sentences timed for ~7.5 seconds, "
+            f"'flow_prompt' - ultra-detailed 3D Pixar-style animated video prompt for Google Flow/Veo in {aspect_mode} aspect ratio, specifying camera angle like medium shot/tracking shot, expressive character action, rich Telugu village background, warm golden sunlight, 4k photorealistic textures)."
         )
         raw = ask_ai(prompt)
         s_idx = raw.find("{")
@@ -312,43 +327,65 @@ def handle_google_flow(message):
         char_desc = data.get("character_sheet", "")
         scenes = data.get("scenes", [])[:4]
 
-        full_telugu_script = " ".join([s["telugu_voice"] for s in scenes])
+        full_telugu_script = " ... ".join([s["telugu_voice"] for s in scenes])
         audio_path = f"flow_voice_{chat_id}.mp3"
         make_telugu_voice(full_telugu_script, audio_path)
 
         USER_SESSIONS[chat_id] = {
             "topic": topic,
             "audio": audio_path,
-            "clips": []
+            "clips": [],
+            "aspect": aspect_mode
         }
 
-        msg_lines = [f"🎥 *GOOGLE FLOW PRO STUDIO PACK: {topic}*\n"]
+        msg_lines = [f"🎥 *GOOGLE FLOW PRO 1080p STUDIO ({format_label}): {topic}*\n"]
         for i, sc in enumerate(scenes, 1):
             msg_lines.append(f"*Scene {i} (8 sec):*")
             msg_lines.append(f"🗣️ _{sc['telugu_voice']}_")
-            msg_lines.append(f"📋 Copy Prompt:\n`{char_desc}. {sc['flow_prompt']}, 3D Pixar animation style, vibrant colors, smooth camera motion`\n")
+            msg_lines.append(
+                f"📋 Copy Prompt:\n`{char_desc}. {sc['flow_prompt']}, 3D Pixar animation style, 4k detailed textures, cinematic lighting, smooth camera motion, {aspect_mode} aspect ratio`\n"
+            )
 
-        msg_lines.append("👉 *తదుపరి స్టెప్:* Google Flow లో ఈ 4 క్లిప్‌లను జనరేట్ చేసి, వాటిని **1 నుండి 4 వరుసగా ఈ చాట్‌లో అప్‌లోడ్/ఫార్వర్డ్ చేయండి** — 4వ క్లిప్ రాగానే నేను ఆటోమేటిక్‌గా వాయిస్ ఓవర్ కలిపి పూర్తి HD వీడియో పంపుతాను!")
+        msg_lines.append(
+            f"👉 *తదుపరి స్టెప్:* Google Flow లో **{aspect_mode}** సెలెక్ట్ చేసి ఈ 4 క్లిప్‌లను జనరేట్ చేయండి. ఆపై వాటిని **1 నుండి 4 వరుసగా ఈ చాట్‌లో అప్‌లోడ్ చేయండి** — 4వ క్లిప్ రాగానే నేను ఆటోమేటిక్‌గా ఆడియో-వీడియో సింక్ చేసి **1080p Full HD** వీడియో పంపుతాను!"
+        )
         bot.send_message(chat_id, "\n".join(msg_lines), parse_mode="Markdown")
 
     except Exception as e:
         bot.send_message(chat_id, f"⚠️ లోపం: {e}")
 
-def merge_flow_clips_task(chat_id: int, topic: str, clip_paths: list, audio_path: str):
+@bot.message_handler(commands=["flow"])
+def handle_google_flow_shorts(message):
+    start_flow_generation(message, "9:16")
+
+@bot.message_handler(commands=["flow_wide"])
+def handle_google_flow_wide(message):
+    start_flow_generation(message, "16:9")
+
+def merge_flow_clips_task(chat_id: int, topic: str, clip_paths: list, audio_path: str, aspect_mode: str):
     temp_norm = []
-    out_path = f"asn_final_hd_{chat_id}.mp4"
+    raw_concat = f"concat_{chat_id}.mp4"
+    out_path = f"asn_final_1080p_{chat_id}.mp4"
     list_file = f"list_{chat_id}.txt"
+
+    # Full HD 1080p dimensions
+    if aspect_mode == "16:9":
+        target_w, target_h = 1920, 1080
+    else:
+        target_w, target_h = 1080, 1920
+
     try:
         ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
 
+        # Step 1: Normalize all 4 clips to Full HD 1080p 30fps High Quality H.264
         for idx, cp in enumerate(clip_paths):
             norm_p = f"norm_{chat_id}_{idx}.mp4"
             temp_norm.append(norm_p)
             cmd = [
                 ffmpeg_exe, "-y", "-i", cp,
-                "-vf", "scale=720:1280:force_original_aspect_ratio=increase,crop=720:1280,fps=30,format=yuv420p",
-                "-c:v", "libx264", "-profile:v", "baseline", "-level", "3.1",
-                "-preset", "ultrafast", "-crf", "20", "-an", norm_p
+                "-vf", f"scale={target_w}:{target_h}:force_original_aspect_ratio=increase,crop={target_w}:{target_h},fps=30,format=yuv420p",
+                "-c:v", "libx264", "-profile:v", "high", "-level", "4.1",
+                "-preset", "veryfast", "-crf", "18", "-an", norm_p
             ]
             subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
@@ -356,28 +393,51 @@ def merge_flow_clips_task(chat_id: int, topic: str, clip_paths: list, audio_path
             for np in temp_norm:
                 lf.write(f"file '{np}'\n")
 
-        merge_cmd = [
+        # Step 2: Concatenate all 4 HD clips
+        concat_cmd = [
             ffmpeg_exe, "-y", "-f", "concat", "-safe", "0", "-i", list_file,
-            "-i", audio_path,
-            "-c:v", "copy", "-c:a", "aac", "-ar", "44100", "-b:a", "128k",
-            "-shortest", "-movflags", "+faststart", out_path
+            "-c:v", "copy", raw_concat
         ]
+        subprocess.run(concat_cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+        # Step 3: Auto-sync video speed to match Telugu Voiceover duration perfectly
+        vid_dur = get_media_duration(ffmpeg_exe, raw_concat)
+        aud_dur = get_media_duration(ffmpeg_exe, audio_path)
+
+        if vid_dur > 0 and aud_dur > 0:
+            # Slightly stretch or compress video speed so it ends exactly with the voiceover + 0.5s buffer
+            target_dur = aud_dur + 0.5
+            pts_factor = max(0.75, min(1.35, target_dur / vid_dur))
+            merge_cmd = [
+                ffmpeg_exe, "-y", "-i", raw_concat, "-i", audio_path,
+                "-filter:v", f"setpts={pts_factor:.4f}*PTS",
+                "-c:v", "libx264", "-profile:v", "high", "-preset", "veryfast", "-crf", "18",
+                "-c:a", "aac", "-ar", "48000", "-b:a", "192k",
+                "-shortest", "-movflags", "+faststart", out_path
+            ]
+        else:
+            merge_cmd = [
+                ffmpeg_exe, "-y", "-i", raw_concat, "-i", audio_path,
+                "-c:v", "copy", "-c:a", "aac", "-ar", "48000", "-b:a", "192k",
+                "-shortest", "-movflags", "+faststart", out_path
+            ]
+
         subprocess.run(merge_cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
         with open(out_path, "rb") as vf:
             bot.send_video(
                 chat_id,
                 vf,
-                width=720,
-                height=1280,
+                width=target_w,
+                height=target_h,
                 supports_streaming=True,
-                caption=f"🎬 *ASN TOONS PRO HD (Google Flow + Telugu Voice):* {topic}",
+                caption=f"🎬 *ASN TOONS 1080p FULL HD ({aspect_mode}):* {topic}",
                 parse_mode="Markdown"
             )
     except Exception as e:
         bot.send_message(chat_id, f"⚠️ వీడియో మెర్జింగ్ లోపం: {e}")
     finally:
-        for f in temp_norm + clip_paths + [list_file, out_path, audio_path]:
+        for f in temp_norm + clip_paths + [list_file, raw_concat, out_path, audio_path]:
             if f and os.path.exists(f):
                 os.remove(f)
 
@@ -397,7 +457,7 @@ def handle_uploaded_clip(message):
     if chat_id not in USER_SESSIONS or not os.path.exists(USER_SESSIONS[chat_id]["audio"]):
         bot.reply_to(
             message,
-            "⚠️ ముందుగా **`/flow కథ పేరు`** పంపండి పప్పా — అప్పుడే నేను తెలుగు వాయిస్ ఓవర్ తయారు చేసి ఉంచుతాను, ఆ తర్వాత మీరు 4 క్లిప్‌లు పంపవచ్చు!",
+            "⚠️ ముందుగా **`/flow కథ పేరు`** (Shorts కోసం) లేదా **`/flow_wide కథ పేరు`** (16:9 YouTube కోసం) పంపండి పప్పా!",
             parse_mode="Markdown"
         )
         return
@@ -423,22 +483,27 @@ def handle_uploaded_clip(message):
         else:
             bot.reply_to(
                 message,
-                "🎉 *4/4 క్లిప్‌లు అందాయి!* ఇప్పుడు అన్నింటినీ కలిపి తెలుగు వాయిస్ ఓవర్‌తో పూర్తి HD వీడియో తయారు చేస్తున్నాను (15-20 సెకన్లు)...",
+                "🎉 *4/4 క్లిప్‌లు అందాయి!* ఇప్పుడు అన్నింటినీ కలిపి తెలుగు వాయిస్ ఓవర్‌తో **1080p Full HD** లో సింక్ చేస్తున్నాను (20-30 సెకన్లు)...",
                 parse_mode="Markdown"
             )
             clips_copy = sess["clips"].copy()
             audio_copy = sess["audio"]
             topic_copy = sess["topic"]
+            aspect_copy = sess.get("aspect", "9:16")
             USER_SESSIONS.pop(chat_id, None)
             threading.Thread(
                 target=merge_flow_clips_task,
-                args=(chat_id, topic_copy, clips_copy, audio_copy),
+                args=(chat_id, topic_copy, clips_copy, audio_copy, aspect_copy),
                 daemon=True
             ).start()
 
     except Exception as e:
         bot.reply_to(message, f"⚠️ క్లిప్ డౌన్‌లోడ్ లోపం: {e}")
 
+
+# ==========================================
+# WATCHLIST & GENERAL CHAT HANDLERS
+# ==========================================
 @bot.message_handler(commands=["watchlist"])
 def handle_watchlist(message):
     bot.reply_to(message, "📊 మీ Zerodha లాంగ్-టర్మ్ సేఫ్టీ వాచ్‌లిస్ట్ లోడ్ అవుతోంది...")
