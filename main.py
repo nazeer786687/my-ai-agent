@@ -1,6 +1,7 @@
 import os
 import json
 import time
+import urllib.parse
 import asyncio
 import threading
 import subprocess
@@ -258,8 +259,7 @@ def handle_prompt(message):
 
 
 # ==========================================
-# UPGRADED FEATURE 4: GOOGLE FLOW PRO 1080p HD STUDIO
-# (/flow = 9:16 Shorts | /flow_wide = 16:9 YouTube)
+# AUDIO & FFMPEG HELPERS
 # ==========================================
 async def _voice_async(text: str, out: str, voice: str = "te-IN-MohanNeural"):
     comm = edge_tts.Communicate(text, voice, rate="+5%", pitch="+2Hz")
@@ -280,6 +280,110 @@ def get_media_duration(ffmpeg_exe: str, file_path: str) -> float:
         pass
     return 0.0
 
+
+# ==========================================
+# FEATURE 4A: 100% AUTO AI VIDEO MAKER (/autovideo లేదా "video కథ")
+# బాట్ స్వయంగా బొమ్మలు + యానిమేషన్ + తెలుగు వాయిస్ కలిపి వీడియో పంపుతుంది!
+# ==========================================
+def build_full_auto_video_task(chat_id: int, topic: str):
+    temp_files = []
+    out_path = f"asn_auto_{chat_id}.mp4"
+    list_file = f"autolist_{chat_id}.txt"
+    try:
+        prompt = (
+            f"Create a 4-scene Telugu comedy moral story for ASN TOONS on: '{topic}'. "
+            "Return ONLY a valid JSON object (no markdown) with keys: "
+            "'character_sheet' (exact visual description of main Indian village cartoon character in English: clothes, age, face, Pixar 3D style), "
+            "'scenes' (array of 4 objects, each having 'telugu_voice' - 2 natural expressive spoken Telugu sentences, "
+            "and 'image_prompt' - vivid 3D Pixar-style cartoon illustration description in English)."
+        )
+        raw = ask_ai(prompt)
+        s_idx = raw.find("{")
+        e_idx = raw.rfind("}") + 1
+        data = json.loads(raw[s_idx:e_idx])
+
+        char_desc = data.get("character_sheet", "")
+        scenes = data.get("scenes", [])[:4]
+        ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
+        scene_clips = []
+
+        for idx, sc in enumerate(scenes):
+            # 1. Generate Telugu voice for this exact scene
+            aud_p = f"auto_aud_{chat_id}_{idx}.mp3"
+            temp_files.append(aud_p)
+            make_telugu_voice(sc["telugu_voice"], aud_p)
+            dur = max(3.5, get_media_duration(ffmpeg_exe, aud_p) + 0.3)
+
+            # 2. Download free high-res AI cartoon image
+            full_img_prompt = f"{char_desc}, {sc['image_prompt']}, 3D Pixar animation style, vibrant colors, cinematic lighting"
+            encoded = urllib.parse.quote(full_img_prompt)
+            img_url = f"https://image.pollinations.ai/prompt/{encoded}?width=1080&height=1920&nologo=true&seed={idx+101}"
+            img_p = f"auto_img_{chat_id}_{idx}.jpg"
+            temp_files.append(img_p)
+
+            r = requests.get(img_url, timeout=45)
+            with open(img_p, "wb") as f:
+                f.write(r.content)
+
+            # 3. Animate image with smooth Ken Burns zoom + attach scene voiceover
+            clip_p = f"auto_clip_{chat_id}_{idx}.mp4"
+            temp_files.append(clip_p)
+            frames = int(dur * 25)
+            zoom_expr = "zoom+0.0012" if idx % 2 == 0 else "if(eq(on,1),1.15,max(1.0,zoom-0.0012))"
+            cmd = [
+                ffmpeg_exe, "-y", "-loop", "1", "-i", img_p, "-i", aud_p,
+                "-vf", f"scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,zoompan=z='{zoom_expr}':d={frames}:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s=1080x1920:fps=25,format=yuv420p",
+                "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
+                "-c:a", "aac", "-ar", "44100", "-b:a", "128k",
+                "-t", str(dur), clip_p
+            ]
+            subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            scene_clips.append(clip_p)
+
+        with open(list_file, "w") as lf:
+            for sc_p in scene_clips:
+                lf.write(f"file '{sc_p}'\n")
+        temp_files.append(list_file)
+
+        concat_cmd = [
+            ffmpeg_exe, "-y", "-f", "concat", "-safe", "0", "-i", list_file,
+            "-c:v", "copy", "-c:a", "aac", "-movflags", "+faststart", out_path
+        ]
+        subprocess.run(concat_cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        temp_files.append(out_path)
+
+        with open(out_path, "rb") as vf:
+            bot.send_video(
+                chat_id,
+                vf,
+                width=1080,
+                height=1920,
+                supports_streaming=True,
+                caption=f"🎬 *ASN TOONS AUTO STUDIO (1080p HD):* {topic}",
+                parse_mode="Markdown"
+            )
+    except Exception as e:
+        bot.send_message(chat_id, f"⚠️ ఆటో వీడియో తయారీలో లోపం: {e}")
+    finally:
+        for f in temp_files:
+            if f and os.path.exists(f):
+                os.remove(f)
+
+@bot.message_handler(commands=["autovideo"])
+def handle_auto_video_cmd(message):
+    topic = message.text.replace("/autovideo", "", 1).strip() or "కొంటె కామయ్య పిసినారితనం కథ"
+    bot.reply_to(
+        message,
+        f"🎬 *'{topic}'* పై నేనే స్వయంగా AI బొమ్మలు గీసి, యానిమేషన్ & తెలుగు వాయిస్ కలిపి పూర్తి వీడియో తయారు చేస్తున్నాను PAPPA! (సుమారు 30-45 సెకన్లు ఆగండి)...",
+        parse_mode="Markdown"
+    )
+    threading.Thread(target=build_full_auto_video_task, args=(message.chat.id, topic), daemon=True).start()
+
+
+# ==========================================
+# FEATURE 4B: GOOGLE FLOW PRO 1080p HD STUDIO
+# (/flow లేదా "flow కథ" | /flow_wide కథ)
+# ==========================================
 def cleanup_session(chat_id: int):
     sess = USER_SESSIONS.pop(chat_id, None)
     if sess:
@@ -293,20 +397,17 @@ def cleanup_session(chat_id: int):
 @bot.message_handler(commands=["clearclips"])
 def handle_clear_clips(message):
     cleanup_session(message.chat.id)
-    bot.reply_to(message, "🧹 పాత వీడియో క్లిప్‌లు క్లియర్ చేయబడ్డాయి. ఇప్పుడు కొత్తగా `/flow` లేదా `/flow_wide` ప్రారంభించండి!", parse_mode="Markdown")
+    bot.reply_to(message, "🧹 పాత వీడియో క్లిప్‌లు క్లియర్ చేయబడ్డాయి. ఇప్పుడు కొత్తగా `/flow` లేదా `/autovideo` ప్రారంభించండి!", parse_mode="Markdown")
 
-def start_flow_generation(message, aspect_mode: str):
-    chat_id = message.chat.id
-    cmd_name = "/flow_wide" if aspect_mode == "16:9" else "/flow"
-    topic = message.text.replace(cmd_name, "", 1).strip()
+def start_flow_generation(chat_id: int, topic: str, aspect_mode: str):
     if not topic:
         topic = "కొంటె కామయ్య పిసినారితనం కథ"
 
     cleanup_session(chat_id)
     format_label = "16:9 YouTube Full HD" if aspect_mode == "16:9" else "9:16 Shorts Full HD"
-    bot.reply_to(
-        message,
-        f"🎬 *Google Flow Pro ({format_label})* కోసం *'{topic}'* హై-క్వాలిటీ స్క్రిప్ట్, 4 సినిమాటిక్ ప్రాంప్ట్‌లు & తెలుగు వాయిస్ సిద్ధం చేస్తున్నాను...",
+    bot.send_message(
+        chat_id,
+        f"🎬 *Google Flow Pro ({format_label})* కోసం *'{topic}'* స్క్రిప్ట్, 4 సినిమాటిక్ ప్రాంప్ట్‌లు & తెలుగు వాయిస్ సిద్ధం చేస్తున్నాను...",
         parse_mode="Markdown"
     )
 
@@ -347,7 +448,8 @@ def start_flow_generation(message, aspect_mode: str):
             )
 
         msg_lines.append(
-            f"👉 *తదుపరి స్టెప్:* Google Flow లో **{aspect_mode}** సెలెక్ట్ చేసి ఈ 4 క్లిప్‌లను జనరేట్ చేయండి. ఆపై వాటిని **1 నుండి 4 వరుసగా ఈ చాట్‌లో అప్‌లోడ్ చేయండి** — 4వ క్లిప్ రాగానే నేను ఆటోమేటిక్‌గా ఆడియో-వీడియో సింక్ చేసి **1080p Full HD** వీడియో పంపుతాను!"
+            f"👉 *తదుపరి స్టెప్:* Google Flow లో **{aspect_mode}** సెలెక్ట్ చేసి ఈ 4 క్లిప్‌లను జనరేట్ చేయండి. ఆపై వాటిని **1 నుండి 4 వరుసగా ఈ చాట్‌లో అప్‌లోడ్ చేయండి** — 4వ క్లిప్ రాగానే నేను ఆటోమేటిక్‌గా ఆడియో-వీడియో సింక్ చేసి **1080p Full HD** వీడియో పంపుతాను!\n"
+            f"💡 _(లేదా నేనే స్వయంగా బొమ్మలతో వీడియో చేయాలంటే `/autovideo {topic}` అని పంపండి)_"
         )
         bot.send_message(chat_id, "\n".join(msg_lines), parse_mode="Markdown")
 
@@ -356,11 +458,13 @@ def start_flow_generation(message, aspect_mode: str):
 
 @bot.message_handler(commands=["flow"])
 def handle_google_flow_shorts(message):
-    start_flow_generation(message, "9:16")
+    topic = message.text.replace("/flow", "", 1).strip()
+    start_flow_generation(message.chat.id, topic, "9:16")
 
 @bot.message_handler(commands=["flow_wide"])
 def handle_google_flow_wide(message):
-    start_flow_generation(message, "16:9")
+    topic = message.text.replace("/flow_wide", "", 1).strip()
+    start_flow_generation(message.chat.id, topic, "16:9")
 
 def merge_flow_clips_task(chat_id: int, topic: str, clip_paths: list, audio_path: str, aspect_mode: str):
     temp_norm = []
@@ -368,16 +472,11 @@ def merge_flow_clips_task(chat_id: int, topic: str, clip_paths: list, audio_path
     out_path = f"asn_final_1080p_{chat_id}.mp4"
     list_file = f"list_{chat_id}.txt"
 
-    # Full HD 1080p dimensions
-    if aspect_mode == "16:9":
-        target_w, target_h = 1920, 1080
-    else:
-        target_w, target_h = 1080, 1920
+    target_w, target_h = (1920, 1080) if aspect_mode == "16:9" else (1080, 1920)
 
     try:
         ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
 
-        # Step 1: Normalize all 4 clips to Full HD 1080p 30fps High Quality H.264
         for idx, cp in enumerate(clip_paths):
             norm_p = f"norm_{chat_id}_{idx}.mp4"
             temp_norm.append(norm_p)
@@ -393,19 +492,16 @@ def merge_flow_clips_task(chat_id: int, topic: str, clip_paths: list, audio_path
             for np in temp_norm:
                 lf.write(f"file '{np}'\n")
 
-        # Step 2: Concatenate all 4 HD clips
         concat_cmd = [
             ffmpeg_exe, "-y", "-f", "concat", "-safe", "0", "-i", list_file,
             "-c:v", "copy", raw_concat
         ]
         subprocess.run(concat_cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
-        # Step 3: Auto-sync video speed to match Telugu Voiceover duration perfectly
         vid_dur = get_media_duration(ffmpeg_exe, raw_concat)
         aud_dur = get_media_duration(ffmpeg_exe, audio_path)
 
         if vid_dur > 0 and aud_dur > 0:
-            # Slightly stretch or compress video speed so it ends exactly with the voiceover + 0.5s buffer
             target_dur = aud_dur + 0.5
             pts_factor = max(0.75, min(1.35, target_dur / vid_dur))
             merge_cmd = [
@@ -502,7 +598,7 @@ def handle_uploaded_clip(message):
 
 
 # ==========================================
-# WATCHLIST & GENERAL CHAT HANDLERS
+# WATCHLIST & SMART NATURAL TEXT ROUTER
 # ==========================================
 @bot.message_handler(commands=["watchlist"])
 def handle_watchlist(message):
@@ -561,13 +657,33 @@ def del_stock(message):
 
 @bot.message_handler(func=lambda m: True)
 def handle_all(message):
-    text_lower = message.text.lower()
+    text = message.text.strip()
+    text_lower = text.lower()
+
+    # 1. స్లాష్ లేకుండా "flow ..." అని టైప్ చేసినా నేరుగా Google Flow స్టూడియో స్టార్ట్ అవుతుంది!
+    if text_lower == "flow" or text_lower.startswith("flow "):
+        topic = text[4:].strip()
+        start_flow_generation(message.chat.id, topic, "9:16")
+        return
+
+    # 2. "video ..." లేదా "autovideo ..." అని టైప్ చేస్తే బాట్ స్వయంగా పూర్తి వీడియో తయారు చేస్తుంది!
+    if text_lower.startswith(("autovideo ", "video ")):
+        topic = text.split(" ", 1)[1].strip()
+        bot.reply_to(
+            message,
+            f"🎬 *'{topic}'* పై నేనే స్వయంగా బొమ్మలు + యానిమేషన్ + తెలుగు వాయిస్ కలిపి వీడియో తయారు చేస్తున్నాను PAPPA! (30-45 సెకన్లు ఆగండి)...",
+            parse_mode="Markdown"
+        )
+        threading.Thread(target=build_full_auto_video_task, args=(message.chat.id, topic), daemon=True).start()
+        return
+
+    # 3. బంగారం ధరల కోసం
     if any(k in text_lower for k in ["gold", "బంగారం", "bangaram", "22k", "24k"]):
         bot.reply_to(message, get_live_gold_report(), parse_mode="Markdown")
         return
 
     try:
-        reply = ask_ai(f"Reply in helpful, polite Telugu to: {message.text}")
+        reply = ask_ai(f"Reply in helpful, polite Telugu to: {text}")
         bot.reply_to(message, reply)
     except Exception as e:
         bot.reply_to(message, f"సర్వర్ బిజీగా ఉంది: {e}")
