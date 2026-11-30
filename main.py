@@ -36,6 +36,15 @@ DEFAULT_STOCKS = [
     "RELIANCE.NS", "SUNPHARMA.NS", "TITAN.NS", "LT.NS", "ICICIBANK.NS"
 ]
 
+# నిఫ్టీ 50 ప్రధాన సేఫ్ లార్జ్-క్యాప్ స్టాక్స్ (9:00 AM స్క్రీనింగ్ కోసం)
+NIFTY_CORE_UNIVERSE = [
+    "RELIANCE.NS", "TCS.NS", "HDFCBANK.NS", "ICICIBANK.NS", "INFY.NS",
+    "BHARTIARTL.NS", "ITC.NS", "LT.NS", "SBIN.NS", "HINDUNILVR.NS",
+    "SUNPHARMA.NS", "TITAN.NS", "BAJFINANCE.NS", "M&M.NS", "MARUTI.NS",
+    "NTPC.NS", "POWERGRID.NS", "TATAMOTORS.NS", "WIPRO.NS", "HCLTECH.NS",
+    "ASIANPAINT.NS", "ULTRACEMCO.NS", "COALINDIA.NS", "ONGC.NS", "NESTLEIND.NS"
+]
+
 def load_watchlist():
     if os.path.exists(WATCHLIST_FILE):
         with open(WATCHLIST_FILE, "r") as f:
@@ -116,7 +125,115 @@ def handle_gold_cmd(message):
 
 
 # ==========================================
-# FEATURE 1: డైలీ ఆటో మార్కెట్ & బంగారం అలర్ట్ (/daily_on)
+# TECHNICAL + FUNDAMENTAL STOCK SCREENER ENGINE
+# ==========================================
+def compute_rsi(series, period=14):
+    delta = series.diff()
+    gain = (delta.where(delta > 0, 0)).rolling(window=period).mean()
+    loss = (-delta.where(delta < 0, 0)).rolling(window=period).mean()
+    rs = gain / loss
+    rsi = 100 - (100 / (1 + rs))
+    return float(rsi.iloc[-1])
+
+def run_tech_funda_screener() -> str:
+    universe = list(set(NIFTY_CORE_UNIVERSE + load_watchlist()))
+    qualified = []
+
+    for sym in universe:
+        try:
+            ticker = yf.Ticker(sym)
+            hist = ticker.history(period="1y")
+            if len(hist) < 200:
+                continue
+
+            cmp = float(hist["Close"].iloc[-1])
+            dma50 = float(hist["Close"].tail(50).mean())
+            dma200 = float(hist["Close"].tail(200).mean())
+            rsi = compute_rsi(hist["Close"], 14)
+            high52 = float(hist["High"].max())
+            disc_from_high = ((cmp - high52) / high52) * 100
+
+            # Technical Check: 200-DMA పైన ఉండి, RSI 32-65 మధ్యలో ఉండాలి
+            if not (cmp > dma200 and 32 <= rsi <= 65):
+                continue
+
+            info = ticker.info
+            pe = info.get("trailingPE")
+            roe = info.get("returnOnEquity")
+            debt_eq = info.get("debtToEquity")
+
+            # Fundamental Safety Check
+            if pe and pe > 50:
+                continue
+            if roe is not None and roe < 0.10:
+                continue
+            if debt_eq is not None and debt_eq > 150:  # yfinance returns debtToEquity in % (150 = 1.5x)
+                continue
+
+            # Score: RSI 45 దగ్గర ఉండి, 52W High నుండి మంచి డిస్కౌంట్ & అధిక ROE ఉన్న స్టాక్స్ కు ఎక్కువ మార్కులు
+            score = 0
+            if cmp > dma50:
+                score += 2
+            if 38 <= rsi <= 55:
+                score += 3
+            if roe and roe >= 0.15:
+                score += 3
+            if pe and pe <= 28:
+                score += 2
+            score += abs(disc_from_high) * 0.1
+
+            qualified.append({
+                "symbol": sym.replace(".NS", ""),
+                "cmp": round(cmp, 2),
+                "dma200": round(dma200, 2),
+                "rsi": round(rsi, 1),
+                "pe": round(pe, 1) if pe else "N/A",
+                "roe": f"{roe * 100:.1f}%" if roe else "N/A",
+                "disc": round(disc_from_high, 1),
+                "score": score
+            })
+        except Exception:
+            continue
+
+    qualified.sort(key=lambda x: x["score"], reverse=True)
+    top_picks = qualified[:5]
+
+    if not top_picks:
+        return "📊 *ఉదయం 9:00 స్టాక్ స్క్రీనర్:* ఈరోజు కఠినమైన Technical + Fundamental నిబంధనలకు అనుగుణంగా ఏ స్టాక్స్ లేవు. మార్కెట్ అస్థిరంగా ఉంది, వేచి చూడటం మంచిది."
+
+    lines = ["🏆 *ఉదయం 9:00 Technical + Fundamental బెస్ట్ స్టాక్స్ (Zerodha Long-Term Safety)*\n"]
+    summary_for_ai = []
+    for idx, st in enumerate(top_picks, 1):
+        lines.append(
+            f"{idx}. *{st['symbol']}* — ₹{st['cmp']}\n"
+            f"   • *Technical:* 200-DMA (₹{st['dma200']}) పైన | RSI: *{st['rsi']}* | 52W High నుండి: {st['disc']}%\n"
+            f"   • *Fundamental:* P/E: *{st['pe']}* | ROE: *{st['roe']}*"
+        )
+        summary_for_ai.append(f"{st['symbol']} (Price ₹{st['cmp']}, RSI {st['rsi']}, P/E {st['pe']}, ROE {st['roe']})")
+
+    try:
+        ai_note = ask_ai(
+            "In 2 short bullet points in simple Telugu script, give a cautious pre-market (9:00 AM) investment tip for these screened safe Indian stocks: "
+            + ", ".join(summary_for_ai)
+        )
+        lines.append(f"\n🤖 *AI గమనిక:*\n{ai_note}")
+    except Exception:
+        pass
+
+    lines.append("\n_గమనిక: ఇది ఎడ్యుకేషనల్ స్క్రీనింగ్ మాత్రమే. Zerodha లో కొనే ముందు ఒకసారి చార్ట్ & ఫండమెంటల్స్ సరిచూసుకోండి._")
+    return "\n".join(lines)
+
+@bot.message_handler(commands=["beststocks"])
+def handle_best_stocks_cmd(message):
+    bot.reply_to(message, "🔍 Technical (200-DMA, RSI) & Fundamental (ROE, P/E, Debt) విశ్లేషణ చేసి బెస్ట్ స్టాక్స్ వెతుకుతున్నాను (15-20 సెకన్లు ఆగండి)...")
+    def task():
+        report = run_tech_funda_screener()
+        bot.send_message(message.chat.id, report, parse_mode="Markdown")
+    threading.Thread(target=task, daemon=True).start()
+
+
+# ==========================================
+# SCHEDULED ALERTS: 9:00 AM Best Stocks + 9:15 AM Market & Gold
 # ==========================================
 def get_daily_market_report() -> str:
     try:
@@ -129,9 +246,16 @@ def get_daily_market_report() -> str:
         nifty_line = "📈 *Nifty 50:* డేటా లోడ్ కాలేదు\n\n"
 
     gold_info = get_live_gold_report()
-    return f"🌅 *మన కోదాడ గుడ్ మార్నింగ్ అప్‌డేట్*\n\n{nifty_line}{gold_info}"
+    return f"🌅 *మన కోదాడ మార్కెట్ ఓపెనింగ్ & బంగారం అప్‌డేట్*\n\n{nifty_line}{gold_info}"
 
 scheduler = BackgroundScheduler(timezone=IST)
+
+def send_9am_stocks_job(chat_id: int):
+    try:
+        report = run_tech_funda_screener()
+        bot.send_message(chat_id, report, parse_mode="Markdown")
+    except Exception as e:
+        print(f"9AM stocks alert error: {e}")
 
 def send_daily_alert_job(chat_id: int):
     try:
@@ -140,46 +264,62 @@ def send_daily_alert_job(chat_id: int):
     except Exception as e:
         print(f"Daily alert error: {e}")
 
-@bot.message_handler(commands=["daily_on"])
-def handle_daily_on(message):
-    chat_id = message.chat.id
-    job_id = f"daily_{chat_id}"
-    if scheduler.get_job(job_id):
-        scheduler.remove_job(job_id)
+def schedule_user_daily_jobs(chat_id: int):
+    # Job 1: ఉదయం 9:00 AM కి Technical + Fundamental Best Stocks (సోమవారం నుండి శుక్రవారం వరకు)
+    job_stocks = f"stocks_9am_{chat_id}"
+    if scheduler.get_job(job_stocks):
+        scheduler.remove_job(job_stocks)
+    scheduler.add_job(
+        send_9am_stocks_job,
+        "cron",
+        day_of_week="mon-fri",
+        hour=9,
+        minute=0,
+        args=[chat_id],
+        id=job_stocks
+    )
 
+    # Job 2: ప్రతిరోజూ ఉదయం 9:15 AM కి Nifty 50 + కోదాడ బంగారం ధరలు
+    job_market = f"daily_{chat_id}"
+    if scheduler.get_job(job_market):
+        scheduler.remove_job(job_market)
     scheduler.add_job(
         send_daily_alert_job,
         "cron",
         hour=9,
         minute=15,
         args=[chat_id],
-        id=job_id
+        id=job_market
     )
+
+@bot.message_handler(commands=["daily_on"])
+def handle_daily_on(message):
+    chat_id = message.chat.id
+    schedule_user_daily_jobs(chat_id)
     bot.reply_to(
         message,
-        f"✅ డైలీ మార్కెట్ & కోదాడ బంగారం ధరల అలర్ట్ ఆన్ (ON) అయింది PAPPA!\n"
-        f"ప్రతిరోజూ ఉదయం 9:15 గంటలకు ఈ చాట్ (ID: `{chat_id}`) కు ఆటోమేటిక్‌గా మెసేజ్ వస్తుంది.",
+        f"✅ డైలీ ఆటో అలర్ట్స్ ఆన్ (ON) అయ్యాయి PAPPA!\n\n"
+        f"🕘 *ఉదయం 9:00 AM (సోమ-శుక్ర):* Technical & Fundamental బెస్ట్ స్టాక్స్\n"
+        f"🕘 *ఉదయం 9:15 AM (ప్రతిరోజూ):* Nifty 50 & కోదాడ బంగారం ధరలు\n"
+        f"🆔 Chat ID: `{chat_id}`",
         parse_mode="Markdown"
     )
 
 @bot.message_handler(commands=["daily_off"])
 def handle_daily_off(message):
-    job_id = f"daily_{message.chat.id}"
-    if scheduler.get_job(job_id):
-        scheduler.remove_job(job_id)
-        bot.reply_to(message, "🛑 డైలీ అలర్ట్ ఆఫ్ (OFF) చేయబడింది.")
+    chat_id = message.chat.id
+    removed = False
+    for jid in [f"stocks_9am_{chat_id}", f"daily_{chat_id}"]:
+        if scheduler.get_job(jid):
+            scheduler.remove_job(jid)
+            removed = True
+    if removed:
+        bot.reply_to(message, "🛑 అన్ని డైలీ అలర్ట్‌లు ఆఫ్ (OFF) చేయబడ్డాయి.")
     else:
         bot.reply_to(message, "ℹ️ ప్రస్తుతం ఏ డైలీ అలర్ట్‌లు ఆన్‌లో లేవు.")
 
 if DEFAULT_CHAT_ID:
-    scheduler.add_job(
-        send_daily_alert_job,
-        "cron",
-        hour=9,
-        minute=15,
-        args=[int(DEFAULT_CHAT_ID)],
-        id=f"daily_{DEFAULT_CHAT_ID}"
-    )
+    schedule_user_daily_jobs(int(DEFAULT_CHAT_ID))
 scheduler.start()
 
 
@@ -283,7 +423,6 @@ def get_media_duration(ffmpeg_exe: str, file_path: str) -> float:
 
 # ==========================================
 # FEATURE 4A: 100% AUTO AI VIDEO MAKER (/autovideo లేదా "video కథ")
-# బాట్ స్వయంగా బొమ్మలు + యానిమేషన్ + తెలుగు వాయిస్ కలిపి వీడియో పంపుతుంది!
 # ==========================================
 def build_full_auto_video_task(chat_id: int, topic: str):
     temp_files = []
@@ -308,13 +447,11 @@ def build_full_auto_video_task(chat_id: int, topic: str):
         scene_clips = []
 
         for idx, sc in enumerate(scenes):
-            # 1. Generate Telugu voice for this exact scene
             aud_p = f"auto_aud_{chat_id}_{idx}.mp3"
             temp_files.append(aud_p)
             make_telugu_voice(sc["telugu_voice"], aud_p)
             dur = max(3.5, get_media_duration(ffmpeg_exe, aud_p) + 0.3)
 
-            # 2. Download free high-res AI cartoon image
             full_img_prompt = f"{char_desc}, {sc['image_prompt']}, 3D Pixar animation style, vibrant colors, cinematic lighting"
             encoded = urllib.parse.quote(full_img_prompt)
             img_url = f"https://image.pollinations.ai/prompt/{encoded}?width=1080&height=1920&nologo=true&seed={idx+101}"
@@ -325,7 +462,6 @@ def build_full_auto_video_task(chat_id: int, topic: str):
             with open(img_p, "wb") as f:
                 f.write(r.content)
 
-            # 3. Animate image with smooth Ken Burns zoom + attach scene voiceover
             clip_p = f"auto_clip_{chat_id}_{idx}.mp4"
             temp_files.append(clip_p)
             frames = int(dur * 25)
@@ -374,7 +510,7 @@ def handle_auto_video_cmd(message):
     topic = message.text.replace("/autovideo", "", 1).strip() or "కొంటె కామయ్య పిసినారితనం కథ"
     bot.reply_to(
         message,
-        f"🎬 *'{topic}'* పై నేనే స్వయంగా AI బొమ్మలు గీసి, యానిమేషన్ & తెలుగు వాయిస్ కలిపి పూర్తి వీడియో తయారు చేస్తున్నాను PAPPA! (సుమారు 30-45 సెకన్లు ఆగండి)...",
+        f"🎬 *'{topic}'* పై నేనే స్వయంగా AI బొమ్మలు గీసి, యానిమేషన్ & తెలుగు వాయిస్ కలిపి పూర్తి వీడియో తయారు చేస్తున్నాను PAPPA! (30-45 సెకన్లు ఆగండి)...",
         parse_mode="Markdown"
     )
     threading.Thread(target=build_full_auto_video_task, args=(message.chat.id, topic), daemon=True).start()
@@ -382,7 +518,6 @@ def handle_auto_video_cmd(message):
 
 # ==========================================
 # FEATURE 4B: GOOGLE FLOW PRO 1080p HD STUDIO
-# (/flow లేదా "flow కథ" | /flow_wide కథ)
 # ==========================================
 def cleanup_session(chat_id: int):
     sess = USER_SESSIONS.pop(chat_id, None)
@@ -660,13 +795,11 @@ def handle_all(message):
     text = message.text.strip()
     text_lower = text.lower()
 
-    # 1. స్లాష్ లేకుండా "flow ..." అని టైప్ చేసినా నేరుగా Google Flow స్టూడియో స్టార్ట్ అవుతుంది!
     if text_lower == "flow" or text_lower.startswith("flow "):
         topic = text[4:].strip()
         start_flow_generation(message.chat.id, topic, "9:16")
         return
 
-    # 2. "video ..." లేదా "autovideo ..." అని టైప్ చేస్తే బాట్ స్వయంగా పూర్తి వీడియో తయారు చేస్తుంది!
     if text_lower.startswith(("autovideo ", "video ")):
         topic = text.split(" ", 1)[1].strip()
         bot.reply_to(
@@ -677,7 +810,10 @@ def handle_all(message):
         threading.Thread(target=build_full_auto_video_task, args=(message.chat.id, topic), daemon=True).start()
         return
 
-    # 3. బంగారం ధరల కోసం
+    if any(k in text_lower for k in ["best stocks", "beststocks", "top stocks"]):
+        handle_best_stocks_cmd(message)
+        return
+
     if any(k in text_lower for k in ["gold", "బంగారం", "bangaram", "22k", "24k"]):
         bot.reply_to(message, get_live_gold_report(), parse_mode="Markdown")
         return
