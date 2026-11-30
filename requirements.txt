@@ -6,3 +6,5 @@ edge-tts
 Pillow
 moviepy
 flask
+APScheduler
+pytz
